@@ -542,9 +542,7 @@ function minify(input: string | AST): string {
         throw new Error('AST missing globals. Use luaparse with scope: true')
     }
     const m = new Minifier(ast.globals)
-    let result = m.minify(ast)
-    result = result.replace(/[\r\n]+/g, '')
-    return result
+    return m.minify(ast)
 }
 
 // cli
