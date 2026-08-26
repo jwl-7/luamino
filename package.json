@@ -9,7 +9,7 @@
     "repository"     : { "type": "git", "url": "https://github.com/jwl-7/luamino" },
     "dependencies"   : { "luaparse": "^0.3.1" },
     "devDependencies": { "@types/luaparse": "^0.2.13", "@types/node": "^25.6.0", "typescript": "^6.0.3" },
-    "scripts"        : { "build": "tsc", "start": "node dist/luamino.js", "prepublishOnly": "npm run build" },
+    "scripts"        : { "build": "tsc", "start": "node dist/luamino.js", "prepublishOnly": "npm run build", "test": "node -e \"const fs=require('fs'),{execSync}=require('child_process');const tests=fs.readdirSync('test').filter(f=>f.endsWith('.test.lua'));let p=0,t=tests.length;tests.forEach(f=>{const b=f.replace('.test.lua','');const out=execSync('node dist/luamino.js test/'+f).toString();const exp=fs.readFileSync('test/'+b+'.expected.lua','utf8');if(out===exp){console.log('✅ '+b);p++}else{console.log('❌ '+b);process.exit(1)}});console.log('✅ '+p+'/'+t+' tests passed')\"" },
     "main"           : "dist/luamino.js",
     "types"          : "dist/luamino.d.ts",
     "bin"            : { "luamino": "dist/luamino.js" }
