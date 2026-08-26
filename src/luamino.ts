@@ -93,7 +93,7 @@ const PRESERVED_GLOBALS = [
     'jit'
 ]
 
-// operator precedence (higher = tighter binding)
+// operator precedence
 const PRECEDENCE: Record<string, number> = {
     'or': 1,
     'and': 2,
@@ -114,6 +114,11 @@ const PRECEDENCE: Record<string, number> = {
     'unary-': 8,
     '^': 10
 }
+
+// regex
+const REGEX_ALPHA_UNDERSCORE = /[a-zA-Z_]/
+const REGEX_ALPHANUM_UNDERSCORE = /[a-zA-Z0-9_]/
+const REGEX_DIGITS = /[0-9]/
 
 type IdGenerator = () => string
 
@@ -191,11 +196,6 @@ class Scope {
     }
 }
 
-// helper: join two code strings, adding space only when necessary
-const regexAlphaUnderscore = /[a-zA-Z_]/
-const regexAlphaNumUnderscore = /[a-zA-Z0-9_]/
-const regexDigits = /[0-9]/
-
 function joinStatements(a: string, b: string, separator?: string): string {
     separator = separator || ' '
     if (a === '' || a === undefined) return b
@@ -205,23 +205,23 @@ function joinStatements(a: string, b: string, separator?: string): string {
     const firstCharB = b.charAt(0)
 
     if (separator === ';' && firstCharB === '(') {
-        if (regexAlphaNumUnderscore.test(lastCharA) ||
+        if (REGEX_ALPHANUM_UNDERSCORE.test(lastCharA) ||
             lastCharA === ')' || lastCharA === '"' ||
             lastCharA === "'" || lastCharA === '}' || lastCharA === ']') {
             return a + separator + b
         }
     }
 
-    if (regexAlphaUnderscore.test(lastCharA)) {
-        if (regexAlphaNumUnderscore.test(firstCharB)) return a + separator + b
+    if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
+        if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) return a + separator + b
         return a + b
     }
-    if (regexDigits.test(lastCharA)) {
-        if (firstCharB === '(' || !(firstCharB === '.' || regexAlphaUnderscore.test(firstCharB))) return a + b
+    if (REGEX_DIGITS.test(lastCharA)) {
+        if (firstCharB === '(' || !(firstCharB === '.' || REGEX_ALPHA_UNDERSCORE.test(firstCharB))) return a + b
         return a + separator + b
     }
     if (lastCharA === '-' && firstCharB === '-') return a + separator + b
-    if (lastCharA === '.' && a.slice(-2, -1) !== '.' && regexAlphaNumUnderscore.test(firstCharB)) return a + separator + b
+    if (lastCharA === '.' && a.slice(-2, -1) !== '.' && REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) return a + separator + b
 
     return a + b
 }
