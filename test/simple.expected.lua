@@ -1,1 +1,1 @@
-local function a(b)local c=0;local d=0;for e,f in ipairs(b)do if type(f)=='number'then c=c+f;d=d+1 end end;if d==0 then return nil end;return c/d end;local g={85,92,78,'invalid',88}local h=a(g)print("Average: "..h)
+local function a(b)local c=0;local d=0;for e,f in ipairs(b)do if type(f)=='number'then c=c+f;d=d+1 end end;if d==0 then return nil end;return c/d end;local g={85,92,78,'invalid',88};local h=a(g);print("Average: "..h)

@@ -190,15 +190,21 @@ function generateIdentifier(originalName) {
     return currentIdentifier;
 }
 function joinStatements(a, b, separator) {
-    separator = separator || ' ';
+    if (!a)
+        return b;
+    if (!b)
+        return a;
+    if (arguments.length >= 3) {
+        return a + separator + b;
+    }
     let lastCharA = a.slice(-1);
     let firstCharB = b.charAt(0);
     if ((lastCharA === '+' || lastCharA === '-') && (firstCharB === '+' || firstCharB === '-')) {
-        return a + separator + b;
+        return a + ' ' + b;
     }
     if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
         if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
-            return a + separator + b;
+            return a + ' ' + b;
         }
         else {
             return a + b;
@@ -211,15 +217,15 @@ function joinStatements(a, b, separator) {
             return a + b;
         }
         else {
-            return a + separator + b;
+            return a + ' ' + b;
         }
     }
     if (lastCharA === firstCharB && lastCharA === '-') {
-        return a + separator + b;
+        return a + ' ' + b;
     }
     let secondLastCharA = a.slice(-2, -1);
     if (lastCharA === '.' && secondLastCharA !== '.' && REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
-        return a + separator + b;
+        return a + ' ' + b;
     }
     return a + b;
 }

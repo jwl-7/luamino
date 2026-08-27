@@ -1,1 +1,1 @@
-local function a(b,c,d)return b,c,d end;local e,f,g=a(1,2,3)print(e,f,g)
+local function a(b,c,d)return b,c,d end;local e,f,g=a(1,2,3);print(e,f,g)
