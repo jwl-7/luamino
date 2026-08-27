@@ -240,8 +240,8 @@ function joinStatements(a: string, b: string, separator?: string): string {
     let lastCharA = a.slice(-1)
     let firstCharB = b.charAt(0)
 
-    if (lastCharA === '' || firstCharB === '') {
-        return a + b
+    if ((lastCharA === '+' || lastCharA === '-') && (firstCharB === '+' || firstCharB === '-')) {
+        return a + separator + b
     }
     if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
         if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
