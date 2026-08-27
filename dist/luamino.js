@@ -4,11 +4,6 @@
 // ===============
 import * as luaparse from 'luaparse';
 import * as fs from 'fs';
-// luaparse options
-;
-luaparse.defaultOptions.comments = false;
-luaparse.defaultOptions.scope = true;
-luaparse.defaultOptions.luaVersion = '5.2';
 // ID generation: digits -> letters -> underscore
 const ID_PARTS = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
@@ -564,16 +559,32 @@ if (args.includes('-h') || args.includes('--help')) {
 luamino - lua minifier
 
 usage:
-  luamino <file.lua>       minify a file
-  cat file.lua | luamino   read from stdin
-  luamino -c "<code>"      minify code string
+  luamino <file.lua> [options]
+  cat file.lua | luamino [options]
+  luamino -c "<code>" [options]
 
 options:
-  -h, --help    show this help
-  -c            minify code from argument instead of file
+  -h, --help            show this help
+  -c <code string>      minify code from argument instead of file
+  -l, --lua-version     set lua version ('5.1', '5.2', '5.3', 'LuaJIT') [default: LuaJIT]
 `);
     process.exit(0);
 }
+// check lua version
+let luaVersion = 'LuaJIT';
+const lIdx = args.indexOf('-l') !== -1 ? args.indexOf('-l') : args.indexOf('--lua-version');
+if (lIdx !== -1) {
+    const verArg = args[lIdx + 1];
+    if (verArg) {
+        luaVersion = verArg;
+    }
+}
+// luaparse options
+;
+luaparse.defaultOptions.comments = false;
+luaparse.defaultOptions.scope = true;
+luaparse.defaultOptions.luaVersion = luaVersion;
+luaparse.defaultOptions.extendedIdentifiers = true;
 let code = '';
 if (args.includes('-c')) {
     let idx = args.indexOf('-c');
@@ -584,16 +595,21 @@ if (args.includes('-c')) {
     }
     code = codeArg;
 }
-else if (args.length > 0 && args[0] && !args[0].startsWith('-')) {
-    let filePath = args[0];
-    code = fs.readFileSync(filePath, 'utf8');
-}
-else if (!process.stdin.isTTY) {
-    code = fs.readFileSync(0, 'utf8');
-}
 else {
-    console.error('error: no input provided. use -h for help.');
-    process.exit(1);
+    let filePath = args.find(arg => !arg.startsWith('-'));
+    if (lIdx !== -1 && args[lIdx + 1] === filePath) {
+        filePath = args.find((arg, i) => !arg.startsWith('-') && i !== lIdx + 1);
+    }
+    if (filePath) {
+        code = fs.readFileSync(filePath, 'utf8');
+    }
+    else if (!process.stdin.isTTY) {
+        code = fs.readFileSync(0, 'utf8');
+    }
+    else {
+        console.error('error: no input provided. use -h for help.');
+        process.exit(1);
+    }
 }
 try {
     process.stdout.write(minify(code));
