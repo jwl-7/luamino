@@ -18,17 +18,25 @@ interface AST extends ASTNode {
 }
 
 interface ExpressionOptions {
-    precedence: number
-    direction: 'left' | 'right'
-    parent: string | null
+    precedence?: number
+    direction?: 'left' | 'right'
+    parent?: string | null
+    preserveIdentifiers?: boolean
 }
 
-// identifier generation (base-62, first char cannot be digit)
-const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
-const DIGITS = '0123456789'
-const ALL_CHARS = LETTERS + DIGITS
-const ALL_CHARS_LIST = ALL_CHARS.split('')
-const LETTERS_LIST = LETTERS.split('')
+// luaparse options
+; (luaparse as any).defaultOptions.comments = false
+    ; (luaparse as any).defaultOptions.scope = true
+    ; (luaparse as any).defaultOptions.luaVersion = '5.2'
+
+// ID generation: digits -> letters -> underscore
+const ID_PARTS = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p',
+    'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '_'
+]
 
 // reserved keywords
 const KEYWORDS: Record<string, 1> = {
@@ -115,437 +123,503 @@ const PRECEDENCE: Record<string, number> = {
     '^': 10
 }
 
-// regex
+// regex helpers
 const REGEX_ALPHA_UNDERSCORE = /[a-zA-Z_]/
 const REGEX_ALPHANUM_UNDERSCORE = /[a-zA-Z0-9_]/
 const REGEX_DIGITS = /[0-9]/
 
-type IdGenerator = () => string
+// global state tracking
+let currentIdentifier: string = '9'
+let identifierMap: Record<string, string> = {}
+let identifiersInUse: string[] = []
 
-function generateShortId(): IdGenerator {
-    let counter = 1
-    let length = 1
+// utility functions
+function each<T>(array: T[], fn: (item: T, needsComma: boolean) => void): void {
+    const max = array.length - 1
+    for (const [index, item] of array.entries()) {
+        fn(item, index < max)
+    }
+}
 
-    return function (): string {
-        while (true) {
-            let result = ''
-            let temp = counter
-
-            // First character (i=0) always from LETTERS_LIST (letters only)
-            let idx = (temp - 1) % LETTERS_LIST.length
-            result = LETTERS_LIST[idx] ?? ''
-            temp = Math.floor((temp - 1) / LETTERS_LIST.length)
-
-            // Remaining characters (i=1 to length-1) from ALL_CHARS_LIST (letters + digits)
-            for (let i = 1; i < length; i++) {
-                idx = temp % ALL_CHARS_LIST.length
-                result = ALL_CHARS_LIST[idx] + result
-                temp = Math.floor(temp / ALL_CHARS_LIST.length)
-            }
-
-            counter++
-            if (counter > Math.pow(ALL_CHARS_LIST.length, length - 1) * LETTERS_LIST.length) {
-                counter = 1
-                length++
-            }
-            if (!isKeyword(result)) return result
+function indexOf(array: string[], value: string): number {
+    let index = -1
+    let length = array.length
+    while (++index < length) {
+        if (array[index] === value) {
+            return index
         }
     }
+    return -1
+}
+
+function hasOwnProperty(obj: object, prop: string): boolean {
+    return Object.prototype.hasOwnProperty.call(obj, prop)
+}
+
+function extend(destination: Record<string, any>, source: Record<string, any> | null): Record<string, any> {
+    if (source) {
+        for (const key in source) {
+            if (hasOwnProperty(source, key)) {
+                destination[key] = source[key]
+            }
+        }
+    }
+    return destination
+}
+
+function generateZeroes(length: number): string {
+    let zero = '0'
+    let result = ''
+    if (length < 1) {
+        return result
+    }
+    if (length === 1) {
+        return zero
+    }
+    while (length) {
+        if (length & 1) {
+            result += zero
+        }
+        if (length >>= 1) {
+            zero += zero
+        }
+    }
+    return result
 }
 
 function isKeyword(id: string): boolean {
     return !!KEYWORDS[id]
 }
 
-// scope manager: tracks local variable renames per scope
-class Scope {
-    parent: Scope | null
-    locals: Map<string, string>
-    usedNames: Set<string>
+function generateIdentifier(originalName: string): string {
+    if (originalName === 'self') {
+        return originalName;
+    }
 
-    constructor(parent: Scope | null = null) {
-        this.parent = parent
-        this.locals = new Map()
-        this.usedNames = new Set()
-        if (parent) {
-            for (let name of parent.usedNames) this.usedNames.add(name)
+    if (hasOwnProperty(identifierMap, originalName)) {
+        return identifierMap[originalName]!;
+    }
+
+    let length: number = currentIdentifier.length;
+    let position: number = length - 1;
+    let character: string;
+    let index: number;
+
+    while (position >= 0) {
+        character = currentIdentifier.charAt(position);
+        index = indexOf(ID_PARTS, character);
+
+        if (index !== ID_PARTS.length - 1) {
+            currentIdentifier =
+                currentIdentifier.substring(0, position) +
+                ID_PARTS[index + 1] +
+                generateZeroes(length - (position + 1));
+
+            if (
+                isKeyword(currentIdentifier) ||
+                indexOf(identifiersInUse, currentIdentifier) > -1
+            ) {
+                return generateIdentifier(originalName);
+            }
+
+            identifierMap[originalName] = currentIdentifier;
+            return currentIdentifier;
         }
+
+        --position;
     }
 
-    reserveName(name: string): void {
-        this.usedNames.add(name)
+    currentIdentifier = 'a' + generateZeroes(length);
+
+    if (indexOf(identifiersInUse, currentIdentifier) > -1) {
+        return generateIdentifier(originalName);
     }
 
-    getLocalName(originalName: string, isLocal: boolean): string {
-        if (originalName === 'self') return originalName
-        if (!isLocal) return originalName
-
-        let scope: Scope | null = this
-        while (scope) {
-            if (scope.locals.has(originalName)) return scope.locals.get(originalName)!
-            scope = scope.parent
-        }
-
-        const gen = generateShortId()
-        let newName: string
-        do { newName = gen() } while (this.usedNames.has(newName))
-
-        this.usedNames.add(newName)
-        this.locals.set(originalName, newName)
-        return newName
-    }
+    identifierMap[originalName] = currentIdentifier;
+    return currentIdentifier;
 }
 
 function joinStatements(a: string, b: string, separator?: string): string {
     separator = separator || ' '
-    if (a === '' || a === undefined) return b
-    if (b === '' || b === undefined) return a
 
-    const lastCharA = a.slice(-1)
-    const firstCharB = b.charAt(0)
+    let lastCharA = a.slice(-1)
+    let firstCharB = b.charAt(0)
 
-    if (separator === ';' && firstCharB === '(') {
-        if (REGEX_ALPHANUM_UNDERSCORE.test(lastCharA) ||
-            lastCharA === ')' || lastCharA === '"' ||
-            lastCharA === "'" || lastCharA === '}' || lastCharA === ']') {
+    if (lastCharA === '' || firstCharB === '') {
+        return a + b
+    }
+    if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
+        if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
+            return a + separator + b
+        } else {
+            return a + b
+        }
+    }
+    if (REGEX_DIGITS.test(lastCharA)) {
+        if (
+            firstCharB === '(' ||
+            !(firstCharB === '.' ||
+                REGEX_ALPHA_UNDERSCORE.test(firstCharB))
+        ) {
+            return a + b
+        } else {
             return a + separator + b
         }
     }
-
-    if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
-        if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) return a + separator + b
-        return a + b
-    }
-    if (REGEX_DIGITS.test(lastCharA)) {
-        if (firstCharB === '(' || !(firstCharB === '.' || REGEX_ALPHA_UNDERSCORE.test(firstCharB))) return a + b
+    if (lastCharA === firstCharB && lastCharA === '-') {
         return a + separator + b
     }
-    if (lastCharA === '-' && firstCharB === '-') return a + separator + b
-    if (lastCharA === '.' && a.slice(-2, -1) !== '.' && REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) return a + separator + b
-
+    let secondLastCharA = a.slice(-2, -1)
+    if (lastCharA === '.' && secondLastCharA !== '.' && REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
+        return a + separator + b
+    }
     return a + b
 }
 
-class Minifier {
-    private globalScope: Scope
-    private scopeStack: Scope[]
-    private labelMaps: Map<string, string>[]
-
-    constructor(globals: Array<{ name: string }> = []) {
-        this.globalScope = new Scope()
-        for (const g of globals) this.globalScope.reserveName(g.name)
-        for (const name of PRESERVED_GLOBALS) this.globalScope.reserveName(name)
-        this.scopeStack = []
-        this.labelMaps = []
+function formatBase(base: ASTNode): string {
+    let result = ''
+    let type = base.type
+    let needsParens = base.inParens && (
+        type === 'CallExpression' ||
+        type === 'BinaryExpression' ||
+        type === 'FunctionDeclaration' ||
+        type === 'TableConstructorExpression' ||
+        type === 'LogicalExpression' ||
+        type === 'StringLiteral'
+    )
+    if (needsParens) {
+        result += '('
     }
-
-    minify(ast: AST): string {
-        this.scopeStack = [this.globalScope]
-        this.labelMaps = [new Map()]
-        return this.walkStatements(ast.body)
+    result += formatExpression(base)
+    if (needsParens) {
+        result += ')'
     }
+    return result
+}
 
-    private enterScope(): void { this.scopeStack.unshift(new Scope(this.scopeStack[0])) }
-    private exitScope(): void { this.scopeStack.shift() }
-    private currentScope(): Scope {
-        if (!this.scopeStack[0]) throw new Error('no scope active')
-        return this.scopeStack[0]
-    }
+function formatExpression(expression: ASTNode, options?: ExpressionOptions): ExpressionOptions {
+    let opts: ExpressionOptions = extend({
+        'precedence': 0,
+        'preserveIdentifiers': false
+    }, options || null) as ExpressionOptions
 
-    private enterFunction(): void {
-        this.labelMaps.push(new Map())
-    }
+    let result = ''
+    let currentPrecedence: number
+    let associativity: string
+    let operator: string
 
-    private exitFunction(): void {
-        this.labelMaps.pop()
-    }
+    let expressionType = expression.type
 
-    private getLabelName(originalName: string): string {
-        const labelMap = this.labelMaps[this.labelMaps.length - 1]
-        if (!labelMap) throw new Error('no label map active')
-        if (labelMap.has(originalName)) {
-            return labelMap.get(originalName)!
+    if (expressionType === 'Identifier') {
+        result = expression.isLocal && !opts.preserveIdentifiers
+            ? generateIdentifier(expression.name)
+            : expression.name
+    } else if (
+        expressionType === 'StringLiteral' ||
+        expressionType === 'NumericLiteral' ||
+        expressionType === 'BooleanLiteral' ||
+        expressionType === 'NilLiteral' ||
+        expressionType === 'VarargLiteral'
+    ) {
+        result = expression.raw
+    } else if (
+        expressionType === 'LogicalExpression' ||
+        expressionType === 'BinaryExpression'
+    ) {
+        operator = expression.operator
+        currentPrecedence = PRECEDENCE[operator]!
+        associativity = 'left'
+
+        result = formatExpression(expression.left, {
+            'precedence': currentPrecedence,
+            'direction': 'left',
+            'parent': operator
+        }) as unknown as string
+        result = joinStatements(result, operator)
+        result = joinStatements(result, formatExpression(expression.right, {
+            'precedence': currentPrecedence,
+            'direction': 'right',
+            'parent': operator
+        }) as unknown as string)
+
+        if (operator === '^' || operator === '..') {
+            associativity = 'right'
         }
 
-        const gen = generateShortId()
-        let newName: string
-        do { newName = gen() } while (this.currentScope().usedNames.has(newName))
+        if (
+            currentPrecedence < opts.precedence! ||
+            (
+                currentPrecedence === opts.precedence &&
+                associativity !== opts.direction &&
+                opts.parent !== '+' &&
+                !(opts.parent === '*' && (operator === '/' || operator === '*'))
+            )
+        ) {
+            result = '(' + result + ')'
+        }
+    } else if (expressionType === 'UnaryExpression') {
+        operator = expression.operator
+        currentPrecedence = PRECEDENCE['unary' + operator]!
 
-        this.currentScope().usedNames.add(newName)
-        labelMap.set(originalName, newName)
-        return newName
-    }
-
-    private formatBase(base: ASTNode): string {
-        const needsParens = (
-            base.type === 'StringLiteral' ||
-            base.type === 'CallExpression' ||
-            base.type === 'BinaryExpression' ||
-            base.type === 'FunctionDeclaration' ||
-            base.type === 'TableConstructorExpression' ||
-            base.type === 'LogicalExpression'
+        result = joinStatements(
+            operator,
+            formatExpression(expression.argument, {
+                'precedence': currentPrecedence
+            }) as unknown as string
         )
-        let result = needsParens ? '(' : ''
-        result += this.walkExpression(base)
-        if (needsParens) result += ')'
-        return result
-    }
 
-    private walkStatements(stmts: ASTNode[]): string {
-        const parts: string[] = []
-        for (const stmt of stmts) {
-            const r = this.walkStatement(stmt)
-            if (r) parts.push(r)
+        if (
+            currentPrecedence < opts.precedence! &&
+            !(
+                (opts.parent === '^') &&
+                opts.direction === 'right'
+            )
+        ) {
+            result = '(' + result + ')'
         }
-        return parts.join(';')
-    }
-
-    private walkStatement(stmt: ASTNode): string {
-        switch (stmt.type) {
-            case 'AssignmentStatement':
-                const lhs = stmt.variables.map((v: ASTNode) => this.walkExpression(v)).join(',')
-                const rhs = stmt.init.map((i: ASTNode) => this.walkExpression(i)).join(',')
-                return `${lhs}=${rhs}`
-
-            case 'LocalStatement':
-                const names = stmt.variables.map((v: ASTNode) => this.currentScope().getLocalName(v.name, true)).join(',')
-                if (stmt.init.length) {
-                    const vals = stmt.init.map((i: ASTNode) => this.walkExpression(i)).join(',')
-                    return `local ${names}=${vals}`
+    } else if (expressionType === 'CallExpression') {
+        result = formatBase(expression.base) + '('
+        each(expression.arguments as ASTNode[], function (argument, needsComma) {
+            result += formatExpression(argument)
+            if (needsComma) {
+                result += ','
+            }
+        })
+        result += ')'
+    } else if (expressionType === 'TableCallExpression') {
+        result = formatBase(expression.base) +
+            (formatExpression(expression.arguments) as unknown as string)
+    } else if (expressionType === 'StringCallExpression') {
+        result = formatBase(expression.base) +
+            (formatExpression(expression.argument) as unknown as string)
+    } else if (expressionType === 'IndexExpression') {
+        result = formatBase(expression.base) + '[' +
+            formatExpression(expression.index) + ']'
+    } else if (expressionType === 'MemberExpression') {
+        result = formatBase(expression.base) + expression.indexer +
+            formatExpression(expression.identifier, {
+                'preserveIdentifiers': true,
+                'precedence': 0
+            })
+    } else if (expressionType === 'FunctionDeclaration') {
+        result = 'function('
+        if (expression.parameters.length) {
+            each(expression.parameters as ASTNode[], function (parameter, needsComma) {
+                result += parameter.name
+                    ? generateIdentifier(parameter.name)
+                    : parameter.value
+                if (needsComma) {
+                    result += ','
                 }
-                return `local ${names}`
-
-            case 'CallStatement':
-                return this.walkExpression(stmt.expression)
-
-            case 'IfStatement':
-                let res = ''
-                for (let i = 0; i < stmt.clauses.length; i++) {
-                    const c = stmt.clauses[i]
-                    if (i === 0) {
-                        res = joinStatements('if', this.walkExpression(c.condition))
-                        res = joinStatements(res, 'then')
-                        res = joinStatements(res, this.walkStatements(c.body))
-                    } else if (c.condition) {
-                        res = joinStatements(res, 'elseif')
-                        res = joinStatements(res, this.walkExpression(c.condition))
-                        res = joinStatements(res, 'then')
-                        res = joinStatements(res, this.walkStatements(c.body))
-                    } else {
-                        res = joinStatements(res, 'else')
-                        res = joinStatements(res, this.walkStatements(c.body))
-                    }
-                }
-                return joinStatements(res, 'end')
-
-            case 'WhileStatement':
-                let w = joinStatements('while', this.walkExpression(stmt.condition))
-                w = joinStatements(w, 'do')
-                w = joinStatements(w, this.walkStatements(stmt.body))
-                return joinStatements(w, 'end')
-
-            case 'DoStatement':
-                let d = joinStatements('do', this.walkStatements(stmt.body))
-                return joinStatements(d, 'end')
-
-            case 'ReturnStatement':
-                if (stmt.arguments.length) {
-                    let r = 'return'
-                    for (let i = 0; i < stmt.arguments.length; i++) {
-                        r = joinStatements(r, this.walkExpression(stmt.arguments[i]))
-                        if (i < stmt.arguments.length - 1) {
-                            r += ','
-                        }
-                    }
-                    return r
-                }
-                return 'return'
-
-            case 'BreakStatement':
-                return 'break'
-
-            case 'RepeatStatement':
-                let rep = joinStatements('repeat', this.walkStatements(stmt.body))
-                rep = joinStatements(rep, 'until')
-                rep = joinStatements(rep, this.walkExpression(stmt.condition))
-                return rep
-
-            case 'FunctionDeclaration':
-                this.enterFunction()
-                const outerScope = this.currentScope()
-                this.enterScope()
-                const prefix = stmt.isLocal ? 'local ' : ''
-                const funcName = stmt.isLocal
-                    ? outerScope.getLocalName(stmt.identifier.name, true)
-                    : this.walkExpression(stmt.identifier)
-                const params: string[] = []
-                for (const p of stmt.parameters) {
-                    if (p.type === 'Identifier') params.push(this.currentScope().getLocalName(p.name, true))
-                    else if (p.type === 'VarargLiteral') params.push('...')
-                }
-                let f = `${prefix}function ${funcName}(${params.join(',')})`
-                f = joinStatements(f, this.walkStatements(stmt.body))
-                f = joinStatements(f, 'end')
-                this.exitScope()
-                this.exitFunction()
-                return f
-
-            case 'ForGenericStatement':
-                this.enterScope()
-                const vars = stmt.variables.map((v: ASTNode) => this.currentScope().getLocalName(v.name, true)).join(',')
-                const iters = stmt.iterators.map((i: ASTNode) => this.walkExpression(i)).join(',')
-                let fg = joinStatements('for', vars)
-                fg = joinStatements(fg, 'in')
-                fg = joinStatements(fg, iters)
-                fg = joinStatements(fg, 'do')
-                fg = joinStatements(fg, this.walkStatements(stmt.body))
-                fg = joinStatements(fg, 'end')
-                this.exitScope()
-                return fg
-
-            case 'ForNumericStatement':
-                this.enterScope()
-                const vname = this.currentScope().getLocalName(stmt.variable.name, true)
-                const start = this.walkExpression(stmt.start)
-                const end = this.walkExpression(stmt.end)
-                const step = stmt.step ? `,${this.walkExpression(stmt.step)}` : ''
-                let fn = joinStatements('for', `${vname}=${start},${end}${step}`)
-                fn = joinStatements(fn, 'do')
-                fn = joinStatements(fn, this.walkStatements(stmt.body))
-                fn = joinStatements(fn, 'end')
-                this.exitScope()
-                return fn
-
-            case 'LabelStatement':
-                return `::${this.getLabelName(stmt.label.name)}::`
-
-            case 'GotoStatement':
-                return `goto ${this.getLabelName(stmt.label.name)}`
-
-            default:
-                return ''
+            })
         }
+        result += ')'
+        result = joinStatements(result, formatStatementList(expression.body))
+        result = joinStatements(result, 'end')
+    } else if (expressionType === 'TableConstructorExpression') {
+        result = '{'
+        each(expression.fields as ASTNode[], function (field, needsComma) {
+            if (field.type === 'TableKey') {
+                result += '[' + formatExpression(field.key) + ']=' +
+                    formatExpression(field.value)
+            } else if (field.type === 'TableValue') {
+                result += formatExpression(field.value)
+            } else {
+                result += formatExpression(field.key, {
+                    'preserveIdentifiers': true,
+                    'precedence': 0
+                }) + '=' + formatExpression(field.value)
+            }
+            if (needsComma) {
+                result += ','
+            }
+        })
+        result += '}'
+    } else {
+        throw TypeError('Unknown expression type: `' + expressionType + '`')
     }
 
-    private walkExpression(expr: ASTNode, options: ExpressionOptions = { precedence: 0, direction: 'left', parent: null }): string {
-        switch (expr.type) {
-            case 'Identifier':
-                for (const scope of this.scopeStack) {
-                    if (scope.locals.has(expr.name)) return scope.locals.get(expr.name)!
-                }
-                return expr.name
-
-            case 'StringLiteral':
-            case 'NumericLiteral':
-            case 'BooleanLiteral':
-            case 'NilLiteral':
-            case 'VarargLiteral':
-                return expr.raw
-
-            case 'LogicalExpression':
-            case 'BinaryExpression':
-                const op = expr.operator
-                const prec = PRECEDENCE[op] || 0
-                const isRightAssoc = (op === '^' || op === '..')
-
-                let left = this.walkExpression(expr.left, { precedence: prec, direction: 'left', parent: op })
-                let right = this.walkExpression(expr.right, { precedence: prec, direction: 'right', parent: op })
-
-                let result = joinStatements(left, op)
-                result = joinStatements(result, right)
-
-                if (prec < options.precedence ||
-                    (prec === options.precedence && isRightAssoc !== (options.direction === 'right') &&
-                        options.parent !== '+' && !(options.parent === '*' && (op === '/' || op === '*')))) {
-                    result = '(' + result + ')'
-                }
-                return result
-
-            case 'UnaryExpression':
-                const unaryOp = expr.operator
-                const unaryPrec = PRECEDENCE['unary' + unaryOp] || 8
-                const arg = this.walkExpression(expr.argument, { precedence: unaryPrec, direction: 'right', parent: unaryOp })
-                let unaryResult = joinStatements(unaryOp, arg)
-
-                if (unaryPrec < options.precedence && !(options.parent === '^' && options.direction === 'right')) {
-                    unaryResult = '(' + unaryResult + ')'
-                }
-                return unaryResult
-
-            case 'CallExpression':
-                let callResult = this.formatBase(expr.base) + '('
-                const args: string[] = []
-                for (const arg of expr.arguments) {
-                    args.push(this.walkExpression(arg))
-                }
-                callResult += args.join(',') + ')'
-                if (expr.inParens) callResult = '(' + callResult + ')'
-                return callResult
-
-            case 'TableCallExpression':
-                let tableCall = this.formatBase(expr.base) + this.walkExpression(expr.arguments)
-                if (expr.inParens) tableCall = '(' + tableCall + ')'
-                return tableCall
-
-            case 'StringCallExpression':
-                let strCall = this.formatBase(expr.base) + this.walkExpression(expr.argument)
-                if (expr.inParens) strCall = '(' + strCall + ')'
-                return strCall
-
-            case 'IndexExpression':
-                return this.formatBase(expr.base) + '[' + this.walkExpression(expr.index) + ']'
-
-            case 'MemberExpression':
-                return this.formatBase(expr.base) + expr.indexer + expr.identifier.name
-
-            case 'FunctionDeclaration':
-                this.enterFunction()
-                this.enterScope()
-                const fparams: string[] = []
-                for (const p of expr.parameters) {
-                    if (p.type === 'Identifier') fparams.push(this.currentScope().getLocalName(p.name, true))
-                    else if (p.type === 'VarargLiteral') fparams.push('...')
-                }
-                let fbody = this.walkStatements(expr.body)
-                this.exitScope()
-                this.exitFunction()
-                let func = `function(${fparams.join(',')})`
-                func = joinStatements(func, fbody)
-                func = joinStatements(func, 'end')
-                return func
-
-            case 'TableConstructorExpression':
-                const fields: string[] = []
-                for (const f of expr.fields) {
-                    if (f.type === 'TableKey') {
-                        fields.push(`[${this.walkExpression(f.key)}]=${this.walkExpression(f.value)}`)
-                    } else if (f.type === 'TableValue') {
-                        fields.push(this.walkExpression(f.value))
-                    } else {
-                        fields.push(`${f.key.name}=${this.walkExpression(f.value)}`)
-                    }
-                }
-                return '{' + fields.join(',') + '}'
-
-            default:
-                return ''
-        }
-    }
+    return result as unknown as ExpressionOptions
 }
 
-// entry point: parse and minify
-function minify(input: string | AST): string {
-    const ast = typeof input === 'string'
-        ? luaparse.parse(input, { comments: false, scope: true, luaVersion: 'LuaJIT' }) as unknown as AST
-        : input as AST
-    if (!ast.globals) {
-        throw new Error('AST missing globals. Use luaparse with scope: true')
-    }
-    const m = new Minifier(ast.globals)
-    return m.minify(ast)
+function formatStatementList(body: ASTNode[]): string {
+    let result = ''
+    each(body, function (statement) {
+        result = joinStatements(result, formatStatement(statement), ';')
+    })
+    return result
 }
 
-// cli
+function formatStatement(statement: ASTNode): string {
+    let result = ''
+    let statementType = statement.type
+
+    if (statementType === 'AssignmentStatement') {
+        each(statement.variables as ASTNode[], function (variable, needsComma) {
+            result += formatExpression(variable)
+            if (needsComma) {
+                result += ','
+            }
+        })
+        result += '='
+        each(statement.init as ASTNode[], function (init, needsComma) {
+            result += formatExpression(init)
+            if (needsComma) {
+                result += ','
+            }
+        })
+    } else if (statementType === 'LocalStatement') {
+        result = 'local '
+        each(statement.variables as ASTNode[], function (variable, needsComma) {
+            result += generateIdentifier(variable.name)
+            if (needsComma) {
+                result += ','
+            }
+        })
+        if (statement.init.length) {
+            result += '='
+            each(statement.init as ASTNode[], function (init, needsComma) {
+                result += formatExpression(init)
+                if (needsComma) {
+                    result += ','
+                }
+            })
+        }
+    } else if (statementType === 'CallStatement') {
+        result = formatExpression(statement.expression) as unknown as string
+    } else if (statementType === 'IfStatement') {
+        result = joinStatements(
+            'if',
+            formatExpression(statement.clauses[0].condition) as unknown as string
+        )
+        result = joinStatements(result, 'then')
+        result = joinStatements(
+            result,
+            formatStatementList(statement.clauses[0].body)
+        )
+        each(statement.clauses.slice(1) as ASTNode[], function (clause) {
+            if (clause.condition) {
+                result = joinStatements(result, 'elseif')
+                result = joinStatements(result, formatExpression(clause.condition) as unknown as string)
+                result = joinStatements(result, 'then')
+            } else {
+                result = joinStatements(result, 'else')
+            }
+            result = joinStatements(result, formatStatementList(clause.body))
+        })
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'WhileStatement') {
+        result = joinStatements('while', formatExpression(statement.condition) as unknown as string)
+        result = joinStatements(result, 'do')
+        result = joinStatements(result, formatStatementList(statement.body))
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'DoStatement') {
+        result = joinStatements('do', formatStatementList(statement.body))
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'ReturnStatement') {
+        result = 'return'
+        each(statement.arguments as ASTNode[], function (argument, needsComma) {
+            result = joinStatements(result, formatExpression(argument) as unknown as string)
+            if (needsComma) {
+                result += ','
+            }
+        })
+    } else if (statementType === 'BreakStatement') {
+        result = 'break'
+    } else if (statementType === 'RepeatStatement') {
+        result = joinStatements('repeat', formatStatementList(statement.body))
+        result = joinStatements(result, 'until')
+        result = joinStatements(result, formatExpression(statement.condition) as unknown as string)
+    } else if (statementType === 'FunctionDeclaration') {
+        result = (statement.isLocal ? 'local ' : '') + 'function '
+        result += formatExpression(statement.identifier)
+        result += '('
+        if (statement.parameters.length) {
+            each(statement.parameters as ASTNode[], function (parameter, needsComma) {
+                result += parameter.name
+                    ? generateIdentifier(parameter.name)
+                    : parameter.value
+                if (needsComma) {
+                    result += ','
+                }
+            })
+        }
+        result += ')'
+        result = joinStatements(result, formatStatementList(statement.body))
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'ForGenericStatement') {
+        result = 'for '
+        each(statement.variables as ASTNode[], function (variable, needsComma) {
+            result += generateIdentifier(variable.name)
+            if (needsComma) {
+                result += ','
+            }
+        })
+        result += ' in'
+        each(statement.iterators as ASTNode[], function (iterator, needsComma) {
+            result = joinStatements(result, formatExpression(iterator) as unknown as string)
+            if (needsComma) {
+                result += ','
+            }
+        })
+        result = joinStatements(result, 'do')
+        result = joinStatements(result, formatStatementList(statement.body))
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'ForNumericStatement') {
+        result = 'for ' + generateIdentifier(statement.variable.name) + '='
+        result += formatExpression(statement.start) + ',' +
+            formatExpression(statement.end)
+        if (statement.step) {
+            result += ',' + formatExpression(statement.step)
+        }
+        result = joinStatements(result, 'do')
+        result = joinStatements(result, formatStatementList(statement.body))
+        result = joinStatements(result, 'end')
+    } else if (statementType === 'LabelStatement') {
+        result = '::' + generateIdentifier(statement.label.name) + '::'
+    } else if (statementType === 'GotoStatement') {
+        result = 'goto ' + generateIdentifier(statement.label.name)
+    } else {
+        throw TypeError('Unknown statement type: `' + statementType + '`')
+    }
+
+    return result
+}
+
+function minify(argument: string | AST): string {
+    let ast = typeof argument === 'string'
+        ? luaparse.parse(argument) as unknown as AST
+        : argument
+
+    identifierMap = {}
+    identifiersInUse = []
+    currentIdentifier = '9'
+
+    for (const g of PRESERVED_GLOBALS) {
+        if (indexOf(identifiersInUse, g) === -1) {
+            identifiersInUse.push(g)
+            identifierMap[g] = g
+        }
+    }
+
+    if (ast.globals) {
+        each(ast.globals, function (object) {
+            let name = object.name
+            if (!identifierMap[name]) {
+                identifierMap[name] = name
+            }
+            if (indexOf(identifiersInUse, name) === -1) {
+                identifiersInUse.push(name)
+            }
+        })
+    } else {
+        throw Error('Missing required AST property: `globals`')
+    }
+
+    return formatStatementList(ast.body)
+}
+
+// CLI
 const args = process.argv.slice(2)
 
 if (args.includes('-h') || args.includes('--help')) {
@@ -560,11 +634,6 @@ usage:
 options:
   -h, --help    show this help
   -c            minify code from argument instead of file
-
-examples:
-  luamino script.lua
-  echo 'local x = 42' | luamino
-  luamino -c "local x = 42"
 `)
     process.exit(0)
 }
@@ -572,15 +641,15 @@ examples:
 let code: string = ''
 
 if (args.includes('-c')) {
-    const idx = args.indexOf('-c')
-    const codeArg = args[idx + 1]
+    let idx = args.indexOf('-c')
+    let codeArg = args[idx + 1]
     if (!codeArg) {
         console.error('error: -c requires a code argument')
         process.exit(1)
     }
     code = codeArg
 } else if (args.length > 0 && args[0] && !args[0].startsWith('-')) {
-    const filePath = args[0]
+    let filePath = args[0]
     code = fs.readFileSync(filePath, 'utf8')
 } else if (!process.stdin.isTTY) {
     code = fs.readFileSync(0, 'utf8')
