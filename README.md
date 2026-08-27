@@ -4,7 +4,7 @@
 TS LUA minifier
 
 ## 🎭 Features
-- One-line output
+- Minified output
 - Removes comments and whitespace
 - Renames local variables to short names (light obfuscation)
 - Preserves global variables (does not rename)
@@ -51,14 +51,14 @@ npm install -g https://github.com/jwl-7/luamino.git
 
 ## 🚀 JS
 ```js
-const luamino = require('luamino');
-const minified = luamino.minify('local x = 10');
+import { minify } from 'luamino'
+const minified = minify('local x = 10')
 ```
 
 ## 🖥️ CLI
 ```bash
-luamino script.lua
-luamino script.lua -l LuaJIT
+luamino script.lua            # Defaults to LuaJIT
+luamino script.lua -l 5.2     # Custom Lua version
 luamino -c "local x = 10"
 echo 'local x=10' | luamino
 ```
