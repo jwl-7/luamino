@@ -274,14 +274,14 @@ function joinStatements(a: string, b: string, separator?: string): string {
 function formatBase(base: ASTNode): string {
     let result = ''
     let type = base.type
-    let needsParens = base.inParens && (
-        type === 'CallExpression' ||
+    let needsParens = (
         type === 'BinaryExpression' ||
         type === 'FunctionDeclaration' ||
         type === 'TableConstructorExpression' ||
         type === 'LogicalExpression' ||
         type === 'StringLiteral'
-    )
+    ) || (base.inParens && type === 'CallExpression')
+
     if (needsParens) {
         result += '('
     }
