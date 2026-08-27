@@ -226,12 +226,11 @@ function joinStatements(a, b, separator) {
 function formatBase(base) {
     let result = '';
     let type = base.type;
-    let needsParens = base.inParens && (type === 'CallExpression' ||
-        type === 'BinaryExpression' ||
+    let needsParens = (type === 'BinaryExpression' ||
         type === 'FunctionDeclaration' ||
         type === 'TableConstructorExpression' ||
         type === 'LogicalExpression' ||
-        type === 'StringLiteral');
+        type === 'StringLiteral') || (base.inParens && type === 'CallExpression');
     if (needsParens) {
         result += '(';
     }
