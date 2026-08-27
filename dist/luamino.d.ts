@@ -9,6 +9,6 @@ interface AST extends ASTNode {
         name: string;
     }>;
 }
-declare function minify(input: string | AST): string;
+declare function minify(argument: string | AST): string;
 export { minify };
 //# sourceMappingURL=luamino.d.ts.map

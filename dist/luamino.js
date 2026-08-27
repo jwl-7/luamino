@@ -4,12 +4,19 @@
 // ===============
 import * as luaparse from 'luaparse';
 import * as fs from 'fs';
-// identifier generation (base-62, first char cannot be digit)
-const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const DIGITS = '0123456789';
-const ALL_CHARS = LETTERS + DIGITS;
-const ALL_CHARS_LIST = ALL_CHARS.split('');
-const LETTERS_LIST = LETTERS.split('');
+// luaparse options
+;
+luaparse.defaultOptions.comments = false;
+luaparse.defaultOptions.scope = true;
+luaparse.defaultOptions.luaVersion = '5.2';
+// ID generation: digits -> letters -> underscore
+const ID_PARTS = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p',
+    'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '_'
+];
 // reserved keywords
 const KEYWORDS = {
     'and': 1,
@@ -71,7 +78,7 @@ const PRESERVED_GLOBALS = [
     'ffi',
     'jit'
 ];
-// operator precedence (higher = tighter binding)
+// operator precedence
 const PRECEDENCE = {
     'or': 1,
     'and': 2,
@@ -92,406 +99,465 @@ const PRECEDENCE = {
     'unary-': 8,
     '^': 10
 };
-function generateShortId() {
-    let counter = 1;
-    let length = 1;
-    return function () {
-        while (true) {
-            let result = '';
-            let temp = counter;
-            // First character (i=0) always from LETTERS_LIST (letters only)
-            let idx = (temp - 1) % LETTERS_LIST.length;
-            result = LETTERS_LIST[idx] ?? '';
-            temp = Math.floor((temp - 1) / LETTERS_LIST.length);
-            // Remaining characters (i=1 to length-1) from ALL_CHARS_LIST (letters + digits)
-            for (let i = 1; i < length; i++) {
-                idx = temp % ALL_CHARS_LIST.length;
-                result = ALL_CHARS_LIST[idx] + result;
-                temp = Math.floor(temp / ALL_CHARS_LIST.length);
-            }
-            counter++;
-            if (counter > Math.pow(ALL_CHARS_LIST.length, length - 1) * LETTERS_LIST.length) {
-                counter = 1;
-                length++;
-            }
-            if (!isKeyword(result))
-                return result;
+// regex helpers
+const REGEX_ALPHA_UNDERSCORE = /[a-zA-Z_]/;
+const REGEX_ALPHANUM_UNDERSCORE = /[a-zA-Z0-9_]/;
+const REGEX_DIGITS = /[0-9]/;
+// global state tracking
+let currentIdentifier = '9';
+let identifierMap = {};
+let identifiersInUse = [];
+// utility functions
+function each(array, fn) {
+    const max = array.length - 1;
+    for (const [index, item] of array.entries()) {
+        fn(item, index < max);
+    }
+}
+function indexOf(array, value) {
+    let index = -1;
+    let length = array.length;
+    while (++index < length) {
+        if (array[index] === value) {
+            return index;
         }
-    };
+    }
+    return -1;
+}
+function hasOwnProperty(obj, prop) {
+    return Object.prototype.hasOwnProperty.call(obj, prop);
+}
+function extend(destination, source) {
+    if (source) {
+        for (const key in source) {
+            if (hasOwnProperty(source, key)) {
+                destination[key] = source[key];
+            }
+        }
+    }
+    return destination;
+}
+function generateZeroes(length) {
+    let zero = '0';
+    let result = '';
+    if (length < 1) {
+        return result;
+    }
+    if (length === 1) {
+        return zero;
+    }
+    while (length) {
+        if (length & 1) {
+            result += zero;
+        }
+        if (length >>= 1) {
+            zero += zero;
+        }
+    }
+    return result;
 }
 function isKeyword(id) {
     return !!KEYWORDS[id];
 }
-// scope manager: tracks local variable renames per scope
-class Scope {
-    parent;
-    locals;
-    usedNames;
-    constructor(parent = null) {
-        this.parent = parent;
-        this.locals = new Map();
-        this.usedNames = new Set();
-        if (parent) {
-            for (let name of parent.usedNames)
-                this.usedNames.add(name);
+function generateIdentifier(originalName) {
+    if (originalName === 'self') {
+        return originalName;
+    }
+    if (hasOwnProperty(identifierMap, originalName)) {
+        return identifierMap[originalName];
+    }
+    let length = currentIdentifier.length;
+    let position = length - 1;
+    let character;
+    let index;
+    while (position >= 0) {
+        character = currentIdentifier.charAt(position);
+        index = indexOf(ID_PARTS, character);
+        if (index !== ID_PARTS.length - 1) {
+            currentIdentifier =
+                currentIdentifier.substring(0, position) +
+                    ID_PARTS[index + 1] +
+                    generateZeroes(length - (position + 1));
+            if (isKeyword(currentIdentifier) ||
+                indexOf(identifiersInUse, currentIdentifier) > -1) {
+                return generateIdentifier(originalName);
+            }
+            identifierMap[originalName] = currentIdentifier;
+            return currentIdentifier;
         }
+        --position;
     }
-    reserveName(name) {
-        this.usedNames.add(name);
+    currentIdentifier = 'a' + generateZeroes(length);
+    if (indexOf(identifiersInUse, currentIdentifier) > -1) {
+        return generateIdentifier(originalName);
     }
-    getLocalName(originalName, isLocal) {
-        if (originalName === 'self')
-            return originalName;
-        if (!isLocal)
-            return originalName;
-        let scope = this;
-        while (scope) {
-            if (scope.locals.has(originalName))
-                return scope.locals.get(originalName);
-            scope = scope.parent;
-        }
-        const gen = generateShortId();
-        let newName;
-        do {
-            newName = gen();
-        } while (this.usedNames.has(newName));
-        this.usedNames.add(newName);
-        this.locals.set(originalName, newName);
-        return newName;
-    }
+    identifierMap[originalName] = currentIdentifier;
+    return currentIdentifier;
 }
-// helper: join two code strings, adding space only when necessary
-const regexAlphaUnderscore = /[a-zA-Z_]/;
-const regexAlphaNumUnderscore = /[a-zA-Z0-9_]/;
-const regexDigits = /[0-9]/;
 function joinStatements(a, b, separator) {
     separator = separator || ' ';
-    if (a === '' || a === undefined)
-        return b;
-    if (b === '' || b === undefined)
-        return a;
-    const lastCharA = a.slice(-1);
-    const firstCharB = b.charAt(0);
-    if (separator === ';' && firstCharB === '(') {
-        if (regexAlphaNumUnderscore.test(lastCharA) ||
-            lastCharA === ')' || lastCharA === '"' ||
-            lastCharA === "'" || lastCharA === '}' || lastCharA === ']') {
-            return a + separator + b;
-        }
-    }
-    if (regexAlphaUnderscore.test(lastCharA)) {
-        if (regexAlphaNumUnderscore.test(firstCharB))
-            return a + separator + b;
+    let lastCharA = a.slice(-1);
+    let firstCharB = b.charAt(0);
+    if (lastCharA === '' || firstCharB === '') {
         return a + b;
     }
-    if (regexDigits.test(lastCharA)) {
-        if (firstCharB === '(' || !(firstCharB === '.' || regexAlphaUnderscore.test(firstCharB)))
+    if (REGEX_ALPHA_UNDERSCORE.test(lastCharA)) {
+        if (REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
+            return a + separator + b;
+        }
+        else {
             return a + b;
+        }
+    }
+    if (REGEX_DIGITS.test(lastCharA)) {
+        if (firstCharB === '(' ||
+            !(firstCharB === '.' ||
+                REGEX_ALPHA_UNDERSCORE.test(firstCharB))) {
+            return a + b;
+        }
+        else {
+            return a + separator + b;
+        }
+    }
+    if (lastCharA === firstCharB && lastCharA === '-') {
         return a + separator + b;
     }
-    if (lastCharA === '-' && firstCharB === '-')
+    let secondLastCharA = a.slice(-2, -1);
+    if (lastCharA === '.' && secondLastCharA !== '.' && REGEX_ALPHANUM_UNDERSCORE.test(firstCharB)) {
         return a + separator + b;
-    if (lastCharA === '.' && a.slice(-2, -1) !== '.' && regexAlphaNumUnderscore.test(firstCharB))
-        return a + separator + b;
+    }
     return a + b;
 }
-class Minifier {
-    globalScope;
-    scopeStack;
-    labelMaps;
-    constructor(globals = []) {
-        this.globalScope = new Scope();
-        for (const g of globals)
-            this.globalScope.reserveName(g.name);
-        for (const name of PRESERVED_GLOBALS)
-            this.globalScope.reserveName(name);
-        this.scopeStack = [];
-        this.labelMaps = [];
+function formatBase(base) {
+    let result = '';
+    let type = base.type;
+    let needsParens = base.inParens && (type === 'CallExpression' ||
+        type === 'BinaryExpression' ||
+        type === 'FunctionDeclaration' ||
+        type === 'TableConstructorExpression' ||
+        type === 'LogicalExpression' ||
+        type === 'StringLiteral');
+    if (needsParens) {
+        result += '(';
     }
-    minify(ast) {
-        this.scopeStack = [this.globalScope];
-        this.labelMaps = [new Map()];
-        return this.walkStatements(ast.body);
+    result += formatExpression(base);
+    if (needsParens) {
+        result += ')';
     }
-    enterScope() { this.scopeStack.unshift(new Scope(this.scopeStack[0])); }
-    exitScope() { this.scopeStack.shift(); }
-    currentScope() {
-        if (!this.scopeStack[0])
-            throw new Error('no scope active');
-        return this.scopeStack[0];
-    }
-    enterFunction() {
-        this.labelMaps.push(new Map());
-    }
-    exitFunction() {
-        this.labelMaps.pop();
-    }
-    getLabelName(originalName) {
-        const labelMap = this.labelMaps[this.labelMaps.length - 1];
-        if (!labelMap)
-            throw new Error('no label map active');
-        if (labelMap.has(originalName)) {
-            return labelMap.get(originalName);
-        }
-        const gen = generateShortId();
-        let newName;
-        do {
-            newName = gen();
-        } while (this.currentScope().usedNames.has(newName));
-        this.currentScope().usedNames.add(newName);
-        labelMap.set(originalName, newName);
-        return newName;
-    }
-    formatBase(base) {
-        const needsParens = (base.type === 'StringLiteral' ||
-            base.type === 'CallExpression' ||
-            base.type === 'BinaryExpression' ||
-            base.type === 'FunctionDeclaration' ||
-            base.type === 'TableConstructorExpression' ||
-            base.type === 'LogicalExpression');
-        let result = needsParens ? '(' : '';
-        result += this.walkExpression(base);
-        if (needsParens)
-            result += ')';
-        return result;
-    }
-    walkStatements(stmts) {
-        const parts = [];
-        for (const stmt of stmts) {
-            const r = this.walkStatement(stmt);
-            if (r)
-                parts.push(r);
-        }
-        return parts.join(';');
-    }
-    walkStatement(stmt) {
-        switch (stmt.type) {
-            case 'AssignmentStatement':
-                const lhs = stmt.variables.map((v) => this.walkExpression(v)).join(',');
-                const rhs = stmt.init.map((i) => this.walkExpression(i)).join(',');
-                return `${lhs}=${rhs}`;
-            case 'LocalStatement':
-                const names = stmt.variables.map((v) => this.currentScope().getLocalName(v.name, true)).join(',');
-                if (stmt.init.length) {
-                    const vals = stmt.init.map((i) => this.walkExpression(i)).join(',');
-                    return `local ${names}=${vals}`;
-                }
-                return `local ${names}`;
-            case 'CallStatement':
-                return this.walkExpression(stmt.expression);
-            case 'IfStatement':
-                let res = '';
-                for (let i = 0; i < stmt.clauses.length; i++) {
-                    const c = stmt.clauses[i];
-                    if (i === 0) {
-                        res = joinStatements('if', this.walkExpression(c.condition));
-                        res = joinStatements(res, 'then');
-                        res = joinStatements(res, this.walkStatements(c.body));
-                    }
-                    else if (c.condition) {
-                        res = joinStatements(res, 'elseif');
-                        res = joinStatements(res, this.walkExpression(c.condition));
-                        res = joinStatements(res, 'then');
-                        res = joinStatements(res, this.walkStatements(c.body));
-                    }
-                    else {
-                        res = joinStatements(res, 'else');
-                        res = joinStatements(res, this.walkStatements(c.body));
-                    }
-                }
-                return joinStatements(res, 'end');
-            case 'WhileStatement':
-                let w = joinStatements('while', this.walkExpression(stmt.condition));
-                w = joinStatements(w, 'do');
-                w = joinStatements(w, this.walkStatements(stmt.body));
-                return joinStatements(w, 'end');
-            case 'DoStatement':
-                let d = joinStatements('do', this.walkStatements(stmt.body));
-                return joinStatements(d, 'end');
-            case 'ReturnStatement':
-                if (stmt.arguments.length) {
-                    let r = 'return';
-                    for (let i = 0; i < stmt.arguments.length; i++) {
-                        r = joinStatements(r, this.walkExpression(stmt.arguments[i]));
-                        if (i < stmt.arguments.length - 1) {
-                            r += ',';
-                        }
-                    }
-                    return r;
-                }
-                return 'return';
-            case 'BreakStatement':
-                return 'break';
-            case 'RepeatStatement':
-                let rep = joinStatements('repeat', this.walkStatements(stmt.body));
-                rep = joinStatements(rep, 'until');
-                rep = joinStatements(rep, this.walkExpression(stmt.condition));
-                return rep;
-            case 'FunctionDeclaration':
-                this.enterFunction();
-                const outerScope = this.currentScope();
-                this.enterScope();
-                const prefix = stmt.isLocal ? 'local ' : '';
-                const funcName = stmt.isLocal
-                    ? outerScope.getLocalName(stmt.identifier.name, true)
-                    : this.walkExpression(stmt.identifier);
-                const params = [];
-                for (const p of stmt.parameters) {
-                    if (p.type === 'Identifier')
-                        params.push(this.currentScope().getLocalName(p.name, true));
-                    else if (p.type === 'VarargLiteral')
-                        params.push('...');
-                }
-                let f = `${prefix}function ${funcName}(${params.join(',')})`;
-                f = joinStatements(f, this.walkStatements(stmt.body));
-                f = joinStatements(f, 'end');
-                this.exitScope();
-                this.exitFunction();
-                return f;
-            case 'ForGenericStatement':
-                this.enterScope();
-                const vars = stmt.variables.map((v) => this.currentScope().getLocalName(v.name, true)).join(',');
-                const iters = stmt.iterators.map((i) => this.walkExpression(i)).join(',');
-                let fg = joinStatements('for', vars);
-                fg = joinStatements(fg, 'in');
-                fg = joinStatements(fg, iters);
-                fg = joinStatements(fg, 'do');
-                fg = joinStatements(fg, this.walkStatements(stmt.body));
-                fg = joinStatements(fg, 'end');
-                this.exitScope();
-                return fg;
-            case 'ForNumericStatement':
-                this.enterScope();
-                const vname = this.currentScope().getLocalName(stmt.variable.name, true);
-                const start = this.walkExpression(stmt.start);
-                const end = this.walkExpression(stmt.end);
-                const step = stmt.step ? `,${this.walkExpression(stmt.step)}` : '';
-                let fn = joinStatements('for', `${vname}=${start},${end}${step}`);
-                fn = joinStatements(fn, 'do');
-                fn = joinStatements(fn, this.walkStatements(stmt.body));
-                fn = joinStatements(fn, 'end');
-                this.exitScope();
-                return fn;
-            case 'LabelStatement':
-                return `::${this.getLabelName(stmt.label.name)}::`;
-            case 'GotoStatement':
-                return `goto ${this.getLabelName(stmt.label.name)}`;
-            default:
-                return '';
-        }
-    }
-    walkExpression(expr, options = { precedence: 0, direction: 'left', parent: null }) {
-        switch (expr.type) {
-            case 'Identifier':
-                for (const scope of this.scopeStack) {
-                    if (scope.locals.has(expr.name))
-                        return scope.locals.get(expr.name);
-                }
-                return expr.name;
-            case 'StringLiteral':
-            case 'NumericLiteral':
-            case 'BooleanLiteral':
-            case 'NilLiteral':
-            case 'VarargLiteral':
-                return expr.raw;
-            case 'LogicalExpression':
-            case 'BinaryExpression':
-                const op = expr.operator;
-                const prec = PRECEDENCE[op] || 0;
-                const isRightAssoc = (op === '^' || op === '..');
-                let left = this.walkExpression(expr.left, { precedence: prec, direction: 'left', parent: op });
-                let right = this.walkExpression(expr.right, { precedence: prec, direction: 'right', parent: op });
-                let result = joinStatements(left, op);
-                result = joinStatements(result, right);
-                if (prec < options.precedence ||
-                    (prec === options.precedence && isRightAssoc !== (options.direction === 'right') &&
-                        options.parent !== '+' && !(options.parent === '*' && (op === '/' || op === '*')))) {
-                    result = '(' + result + ')';
-                }
-                return result;
-            case 'UnaryExpression':
-                const unaryOp = expr.operator;
-                const unaryPrec = PRECEDENCE['unary' + unaryOp] || 8;
-                const arg = this.walkExpression(expr.argument, { precedence: unaryPrec, direction: 'right', parent: unaryOp });
-                let unaryResult = joinStatements(unaryOp, arg);
-                if (unaryPrec < options.precedence && !(options.parent === '^' && options.direction === 'right')) {
-                    unaryResult = '(' + unaryResult + ')';
-                }
-                return unaryResult;
-            case 'CallExpression':
-                let callResult = this.formatBase(expr.base) + '(';
-                const args = [];
-                for (const arg of expr.arguments) {
-                    args.push(this.walkExpression(arg));
-                }
-                callResult += args.join(',') + ')';
-                if (expr.inParens)
-                    callResult = '(' + callResult + ')';
-                return callResult;
-            case 'TableCallExpression':
-                let tableCall = this.formatBase(expr.base) + this.walkExpression(expr.arguments);
-                if (expr.inParens)
-                    tableCall = '(' + tableCall + ')';
-                return tableCall;
-            case 'StringCallExpression':
-                let strCall = this.formatBase(expr.base) + this.walkExpression(expr.argument);
-                if (expr.inParens)
-                    strCall = '(' + strCall + ')';
-                return strCall;
-            case 'IndexExpression':
-                return this.formatBase(expr.base) + '[' + this.walkExpression(expr.index) + ']';
-            case 'MemberExpression':
-                return this.formatBase(expr.base) + expr.indexer + expr.identifier.name;
-            case 'FunctionDeclaration':
-                this.enterFunction();
-                this.enterScope();
-                const fparams = [];
-                for (const p of expr.parameters) {
-                    if (p.type === 'Identifier')
-                        fparams.push(this.currentScope().getLocalName(p.name, true));
-                    else if (p.type === 'VarargLiteral')
-                        fparams.push('...');
-                }
-                let fbody = this.walkStatements(expr.body);
-                this.exitScope();
-                this.exitFunction();
-                let func = `function(${fparams.join(',')})`;
-                func = joinStatements(func, fbody);
-                func = joinStatements(func, 'end');
-                return func;
-            case 'TableConstructorExpression':
-                const fields = [];
-                for (const f of expr.fields) {
-                    if (f.type === 'TableKey') {
-                        fields.push(`[${this.walkExpression(f.key)}]=${this.walkExpression(f.value)}`);
-                    }
-                    else if (f.type === 'TableValue') {
-                        fields.push(this.walkExpression(f.value));
-                    }
-                    else {
-                        fields.push(`${f.key.name}=${this.walkExpression(f.value)}`);
-                    }
-                }
-                return '{' + fields.join(',') + '}';
-            default:
-                return '';
-        }
-    }
-}
-// entry point: parse and minify
-function minify(input) {
-    const ast = typeof input === 'string'
-        ? luaparse.parse(input, { comments: false, scope: true, luaVersion: 'LuaJIT' })
-        : input;
-    if (!ast.globals) {
-        throw new Error('AST missing globals. Use luaparse with scope: true');
-    }
-    const m = new Minifier(ast.globals);
-    let result = m.minify(ast);
-    result = result.replace(/[\r\n]+/g, '');
     return result;
 }
-// cli
+function formatExpression(expression, options) {
+    let opts = extend({
+        'precedence': 0,
+        'preserveIdentifiers': false
+    }, options || null);
+    let result = '';
+    let currentPrecedence;
+    let associativity;
+    let operator;
+    let expressionType = expression.type;
+    if (expressionType === 'Identifier') {
+        result = expression.isLocal && !opts.preserveIdentifiers
+            ? generateIdentifier(expression.name)
+            : expression.name;
+    }
+    else if (expressionType === 'StringLiteral' ||
+        expressionType === 'NumericLiteral' ||
+        expressionType === 'BooleanLiteral' ||
+        expressionType === 'NilLiteral' ||
+        expressionType === 'VarargLiteral') {
+        result = expression.raw;
+    }
+    else if (expressionType === 'LogicalExpression' ||
+        expressionType === 'BinaryExpression') {
+        operator = expression.operator;
+        currentPrecedence = PRECEDENCE[operator];
+        associativity = 'left';
+        result = formatExpression(expression.left, {
+            'precedence': currentPrecedence,
+            'direction': 'left',
+            'parent': operator
+        });
+        result = joinStatements(result, operator);
+        result = joinStatements(result, formatExpression(expression.right, {
+            'precedence': currentPrecedence,
+            'direction': 'right',
+            'parent': operator
+        }));
+        if (operator === '^' || operator === '..') {
+            associativity = 'right';
+        }
+        if (currentPrecedence < opts.precedence ||
+            (currentPrecedence === opts.precedence &&
+                associativity !== opts.direction &&
+                opts.parent !== '+' &&
+                !(opts.parent === '*' && (operator === '/' || operator === '*')))) {
+            result = '(' + result + ')';
+        }
+    }
+    else if (expressionType === 'UnaryExpression') {
+        operator = expression.operator;
+        currentPrecedence = PRECEDENCE['unary' + operator];
+        result = joinStatements(operator, formatExpression(expression.argument, {
+            'precedence': currentPrecedence
+        }));
+        if (currentPrecedence < opts.precedence &&
+            !((opts.parent === '^') &&
+                opts.direction === 'right')) {
+            result = '(' + result + ')';
+        }
+    }
+    else if (expressionType === 'CallExpression') {
+        result = formatBase(expression.base) + '(';
+        each(expression.arguments, function (argument, needsComma) {
+            result += formatExpression(argument);
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        result += ')';
+    }
+    else if (expressionType === 'TableCallExpression') {
+        result = formatBase(expression.base) +
+            formatExpression(expression.arguments);
+    }
+    else if (expressionType === 'StringCallExpression') {
+        result = formatBase(expression.base) +
+            formatExpression(expression.argument);
+    }
+    else if (expressionType === 'IndexExpression') {
+        result = formatBase(expression.base) + '[' +
+            formatExpression(expression.index) + ']';
+    }
+    else if (expressionType === 'MemberExpression') {
+        result = formatBase(expression.base) + expression.indexer +
+            formatExpression(expression.identifier, {
+                'preserveIdentifiers': true,
+                'precedence': 0
+            });
+    }
+    else if (expressionType === 'FunctionDeclaration') {
+        result = 'function(';
+        if (expression.parameters.length) {
+            each(expression.parameters, function (parameter, needsComma) {
+                result += parameter.name
+                    ? generateIdentifier(parameter.name)
+                    : parameter.value;
+                if (needsComma) {
+                    result += ',';
+                }
+            });
+        }
+        result += ')';
+        result = joinStatements(result, formatStatementList(expression.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (expressionType === 'TableConstructorExpression') {
+        result = '{';
+        each(expression.fields, function (field, needsComma) {
+            if (field.type === 'TableKey') {
+                result += '[' + formatExpression(field.key) + ']=' +
+                    formatExpression(field.value);
+            }
+            else if (field.type === 'TableValue') {
+                result += formatExpression(field.value);
+            }
+            else {
+                result += formatExpression(field.key, {
+                    'preserveIdentifiers': true,
+                    'precedence': 0
+                }) + '=' + formatExpression(field.value);
+            }
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        result += '}';
+    }
+    else {
+        throw TypeError('Unknown expression type: `' + expressionType + '`');
+    }
+    return result;
+}
+function formatStatementList(body) {
+    let result = '';
+    each(body, function (statement) {
+        result = joinStatements(result, formatStatement(statement), ';');
+    });
+    return result;
+}
+function formatStatement(statement) {
+    let result = '';
+    let statementType = statement.type;
+    if (statementType === 'AssignmentStatement') {
+        each(statement.variables, function (variable, needsComma) {
+            result += formatExpression(variable);
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        result += '=';
+        each(statement.init, function (init, needsComma) {
+            result += formatExpression(init);
+            if (needsComma) {
+                result += ',';
+            }
+        });
+    }
+    else if (statementType === 'LocalStatement') {
+        result = 'local ';
+        each(statement.variables, function (variable, needsComma) {
+            result += generateIdentifier(variable.name);
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        if (statement.init.length) {
+            result += '=';
+            each(statement.init, function (init, needsComma) {
+                result += formatExpression(init);
+                if (needsComma) {
+                    result += ',';
+                }
+            });
+        }
+    }
+    else if (statementType === 'CallStatement') {
+        result = formatExpression(statement.expression);
+    }
+    else if (statementType === 'IfStatement') {
+        result = joinStatements('if', formatExpression(statement.clauses[0].condition));
+        result = joinStatements(result, 'then');
+        result = joinStatements(result, formatStatementList(statement.clauses[0].body));
+        each(statement.clauses.slice(1), function (clause) {
+            if (clause.condition) {
+                result = joinStatements(result, 'elseif');
+                result = joinStatements(result, formatExpression(clause.condition));
+                result = joinStatements(result, 'then');
+            }
+            else {
+                result = joinStatements(result, 'else');
+            }
+            result = joinStatements(result, formatStatementList(clause.body));
+        });
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'WhileStatement') {
+        result = joinStatements('while', formatExpression(statement.condition));
+        result = joinStatements(result, 'do');
+        result = joinStatements(result, formatStatementList(statement.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'DoStatement') {
+        result = joinStatements('do', formatStatementList(statement.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'ReturnStatement') {
+        result = 'return';
+        each(statement.arguments, function (argument, needsComma) {
+            result = joinStatements(result, formatExpression(argument));
+            if (needsComma) {
+                result += ',';
+            }
+        });
+    }
+    else if (statementType === 'BreakStatement') {
+        result = 'break';
+    }
+    else if (statementType === 'RepeatStatement') {
+        result = joinStatements('repeat', formatStatementList(statement.body));
+        result = joinStatements(result, 'until');
+        result = joinStatements(result, formatExpression(statement.condition));
+    }
+    else if (statementType === 'FunctionDeclaration') {
+        result = (statement.isLocal ? 'local ' : '') + 'function ';
+        result += formatExpression(statement.identifier);
+        result += '(';
+        if (statement.parameters.length) {
+            each(statement.parameters, function (parameter, needsComma) {
+                result += parameter.name
+                    ? generateIdentifier(parameter.name)
+                    : parameter.value;
+                if (needsComma) {
+                    result += ',';
+                }
+            });
+        }
+        result += ')';
+        result = joinStatements(result, formatStatementList(statement.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'ForGenericStatement') {
+        result = 'for ';
+        each(statement.variables, function (variable, needsComma) {
+            result += generateIdentifier(variable.name);
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        result += ' in';
+        each(statement.iterators, function (iterator, needsComma) {
+            result = joinStatements(result, formatExpression(iterator));
+            if (needsComma) {
+                result += ',';
+            }
+        });
+        result = joinStatements(result, 'do');
+        result = joinStatements(result, formatStatementList(statement.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'ForNumericStatement') {
+        result = 'for ' + generateIdentifier(statement.variable.name) + '=';
+        result += formatExpression(statement.start) + ',' +
+            formatExpression(statement.end);
+        if (statement.step) {
+            result += ',' + formatExpression(statement.step);
+        }
+        result = joinStatements(result, 'do');
+        result = joinStatements(result, formatStatementList(statement.body));
+        result = joinStatements(result, 'end');
+    }
+    else if (statementType === 'LabelStatement') {
+        result = '::' + generateIdentifier(statement.label.name) + '::';
+    }
+    else if (statementType === 'GotoStatement') {
+        result = 'goto ' + generateIdentifier(statement.label.name);
+    }
+    else {
+        throw TypeError('Unknown statement type: `' + statementType + '`');
+    }
+    return result;
+}
+function minify(argument) {
+    let ast = typeof argument === 'string'
+        ? luaparse.parse(argument)
+        : argument;
+    identifierMap = {};
+    identifiersInUse = [];
+    currentIdentifier = '9';
+    for (const g of PRESERVED_GLOBALS) {
+        if (indexOf(identifiersInUse, g) === -1) {
+            identifiersInUse.push(g);
+            identifierMap[g] = g;
+        }
+    }
+    if (ast.globals) {
+        each(ast.globals, function (object) {
+            let name = object.name;
+            if (!identifierMap[name]) {
+                identifierMap[name] = name;
+            }
+            if (indexOf(identifiersInUse, name) === -1) {
+                identifiersInUse.push(name);
+            }
+        });
+    }
+    else {
+        throw Error('Missing required AST property: `globals`');
+    }
+    return formatStatementList(ast.body);
+}
+// CLI
 const args = process.argv.slice(2);
 if (args.includes('-h') || args.includes('--help')) {
     console.log(`
@@ -505,18 +571,13 @@ usage:
 options:
   -h, --help    show this help
   -c            minify code from argument instead of file
-
-examples:
-  luamino script.lua
-  echo 'local x = 42' | luamino
-  luamino -c "local x = 42"
 `);
     process.exit(0);
 }
 let code = '';
 if (args.includes('-c')) {
-    const idx = args.indexOf('-c');
-    const codeArg = args[idx + 1];
+    let idx = args.indexOf('-c');
+    let codeArg = args[idx + 1];
     if (!codeArg) {
         console.error('error: -c requires a code argument');
         process.exit(1);
@@ -524,7 +585,7 @@ if (args.includes('-c')) {
     code = codeArg;
 }
 else if (args.length > 0 && args[0] && !args[0].startsWith('-')) {
-    const filePath = args[0];
+    let filePath = args[0];
     code = fs.readFileSync(filePath, 'utf8');
 }
 else if (!process.stdin.isTTY) {
