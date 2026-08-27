@@ -188,50 +188,50 @@ function isKeyword(id: string): boolean {
 
 function generateIdentifier(originalName: string): string {
     if (originalName === 'self') {
-        return originalName;
+        return originalName
     }
 
     if (hasOwnProperty(identifierMap, originalName)) {
-        return identifierMap[originalName]!;
+        return identifierMap[originalName]!
     }
 
-    let length: number = currentIdentifier.length;
-    let position: number = length - 1;
-    let character: string;
-    let index: number;
+    let length: number = currentIdentifier.length
+    let position: number = length - 1
+    let character: string
+    let index: number
 
     while (position >= 0) {
-        character = currentIdentifier.charAt(position);
-        index = indexOf(ID_PARTS, character);
+        character = currentIdentifier.charAt(position)
+        index = indexOf(ID_PARTS, character)
 
         if (index !== ID_PARTS.length - 1) {
             currentIdentifier =
                 currentIdentifier.substring(0, position) +
                 ID_PARTS[index + 1] +
-                generateZeroes(length - (position + 1));
+                generateZeroes(length - (position + 1))
 
             if (
                 isKeyword(currentIdentifier) ||
                 indexOf(identifiersInUse, currentIdentifier) > -1
             ) {
-                return generateIdentifier(originalName);
+                return generateIdentifier(originalName)
             }
 
-            identifierMap[originalName] = currentIdentifier;
-            return currentIdentifier;
+            identifierMap[originalName] = currentIdentifier
+            return currentIdentifier
         }
 
-        --position;
+        --position
     }
 
-    currentIdentifier = 'a' + generateZeroes(length);
+    currentIdentifier = 'a' + generateZeroes(length)
 
     if (indexOf(identifiersInUse, currentIdentifier) > -1) {
-        return generateIdentifier(originalName);
+        return generateIdentifier(originalName)
     }
 
-    identifierMap[originalName] = currentIdentifier;
-    return currentIdentifier;
+    identifierMap[originalName] = currentIdentifier
+    return currentIdentifier
 }
 
 function joinStatements(a: string, b: string, separator?: string): string {
