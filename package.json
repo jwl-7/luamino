@@ -14,7 +14,7 @@
         "start"         : "node dist/luamino.js",
         "prepublishOnly": "npm run build",
         "test"          : "node scripts/run-tests.js",
-        "update-tests"  : "node scripts/update-tests.js"
+        "update-test"   : "node scripts/update-tests.js"
     },
     "main"           : "dist/luamino.js",
     "types"          : "dist/luamino.d.ts",
