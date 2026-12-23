@@ -279,13 +279,15 @@ function joinStatements(a: string, b: string, separator?: string): string {
 function formatBase(base: ASTNode): string {
     let result = ''
     let type = base.type
-    let needsParens = (
-        type === 'BinaryExpression' ||
-        type === 'FunctionDeclaration' ||
-        type === 'TableConstructorExpression' ||
-        type === 'LogicalExpression' ||
-        type === 'StringLiteral'
-    ) || (base.inParens && type === 'CallExpression')
+    // only names, indexing and calls can be followed by `.`, `:`, `[` or `(` without parens
+    let needsParens = !(
+        type === 'Identifier' ||
+        type === 'MemberExpression' ||
+        type === 'IndexExpression' ||
+        type === 'CallExpression' ||
+        type === 'TableCallExpression' ||
+        type === 'StringCallExpression'
+    )
 
     if (needsParens) {
         result += '('
@@ -295,6 +297,63 @@ function formatBase(base: ASTNode): string {
         result += ')'
     }
     return result
+}
+
+// luaparse discards parens, so match them up from the tokens: returns 'start:end' of what each pair wraps
+function findParens(code: string): Set<string> {
+    const { StringLiteral, Keyword, Identifier, EOF } = (luaparse as any).tokenTypes
+    const wrapped = new Set<string>()
+    const open: Array<{ start: number, isGroup: boolean }> = []
+    const lexer = (luaparse as any).parse({ wait: true })
+    lexer.write(code)
+
+    let previous: any = null
+    let token = lexer.lex()
+    while (token.type !== EOF) {
+        let next = lexer.lex()
+        if (token.type !== StringLiteral && token.value === '(') {
+            // after a name, string, closing bracket or `function` it's a call or parameter list
+            const isGroup = !previous || !(
+                previous.type === Identifier ||
+                previous.type === StringLiteral ||
+                (previous.type === Keyword && previous.value === 'function') ||
+                previous.value === ')' || previous.value === ']' || previous.value === '}'
+            )
+            open.push({ start: next.range[0], isGroup })
+        } else if (token.type !== StringLiteral && token.value === ')') {
+            const match = open.pop()
+            if (match?.isGroup) {
+                wrapped.add(match.start + ':' + previous.range[1])
+            }
+        }
+        previous = token
+        token = next
+    }
+    return wrapped
+}
+
+function parse(code: string): AST {
+    const wrapped = findParens(code)
+    return luaparse.parse(code, {
+        ranges: true,
+        onCreateNode: function (node: any) {
+            node.inParens = wrapped.has(node.range[0] + ':' + node.range[1])
+        }
+    }) as unknown as AST
+}
+
+// parens limit a call or `...` to one value, which only matters for the last item in a list
+function formatListItem(expression: ASTNode, isLast: boolean): string {
+    let result = formatExpression(expression) as unknown as string
+    let isMultiValue = (
+        expression.type === 'CallExpression' ||
+        expression.type === 'TableCallExpression' ||
+        expression.type === 'StringCallExpression' ||
+        expression.type === 'VarargLiteral'
+    )
+    return isLast && isMultiValue && expression.inParens
+        ? '(' + result + ')'
+        : result
 }
 
 function formatExpression(expression: ASTNode, options?: ExpressionOptions): ExpressionOptions {
@@ -350,9 +409,7 @@ function formatExpression(expression: ASTNode, options?: ExpressionOptions): Exp
             currentPrecedence < opts.precedence! ||
             (
                 currentPrecedence === opts.precedence &&
-                associativity !== opts.direction &&
-                opts.parent !== '+' &&
-                !(opts.parent === '*' && (operator === '/' || operator === '*'))
+                associativity !== opts.direction
             )
         ) {
             result = '(' + result + ')'
@@ -380,7 +437,7 @@ function formatExpression(expression: ASTNode, options?: ExpressionOptions): Exp
     } else if (expressionType === 'CallExpression') {
         result = formatBase(expression.base) + '('
         each(expression.arguments as ASTNode[], function (argument, needsComma) {
-            result += formatExpression(argument)
+            result += formatListItem(argument, !needsComma)
             if (needsComma) {
                 result += ','
             }
@@ -423,7 +480,7 @@ function formatExpression(expression: ASTNode, options?: ExpressionOptions): Exp
                 result += '[' + formatExpression(field.key) + ']=' +
                     formatExpression(field.value)
             } else if (field.type === 'TableValue') {
-                result += formatExpression(field.value)
+                result += formatListItem(field.value, !needsComma)
             } else {
                 result += formatExpression(field.key, {
                     'preserveIdentifiers': true,
@@ -463,7 +520,7 @@ function formatStatement(statement: ASTNode): string {
         })
         result += '='
         each(statement.init as ASTNode[], function (init, needsComma) {
-            result += formatExpression(init)
+            result += formatListItem(init, !needsComma && statement.init.length < statement.variables.length)
             if (needsComma) {
                 result += ','
             }
@@ -479,7 +536,7 @@ function formatStatement(statement: ASTNode): string {
         if (statement.init.length) {
             result += '='
             each(statement.init as ASTNode[], function (init, needsComma) {
-                result += formatExpression(init)
+                result += formatListItem(init, !needsComma && statement.init.length < statement.variables.length)
                 if (needsComma) {
                     result += ','
                 }
@@ -519,7 +576,7 @@ function formatStatement(statement: ASTNode): string {
     } else if (statementType === 'ReturnStatement') {
         result = 'return'
         each(statement.arguments as ASTNode[], function (argument, needsComma) {
-            result = joinStatements(result, formatExpression(argument) as unknown as string)
+            result = joinStatements(result, formatListItem(argument, !needsComma))
             if (needsComma) {
                 result += ','
             }
@@ -557,7 +614,7 @@ function formatStatement(statement: ASTNode): string {
         })
         result += ' in'
         each(statement.iterators as ASTNode[], function (iterator, needsComma) {
-            result = joinStatements(result, formatExpression(iterator) as unknown as string)
+            result = joinStatements(result, formatListItem(iterator, !needsComma))
             if (needsComma) {
                 result += ','
             }
@@ -588,7 +645,7 @@ function formatStatement(statement: ASTNode): string {
 
 function minify(argument: string | AST): string {
     let ast = typeof argument === 'string'
-        ? luaparse.parse(argument) as unknown as AST
+        ? parse(argument)
         : argument
 
     identifierMap = {}

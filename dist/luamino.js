@@ -232,11 +232,13 @@ function joinStatements(a, b, separator) {
 function formatBase(base) {
     let result = '';
     let type = base.type;
-    let needsParens = (type === 'BinaryExpression' ||
-        type === 'FunctionDeclaration' ||
-        type === 'TableConstructorExpression' ||
-        type === 'LogicalExpression' ||
-        type === 'StringLiteral') || (base.inParens && type === 'CallExpression');
+    // only names, indexing and calls can be followed by `.`, `:`, `[` or `(` without parens
+    let needsParens = !(type === 'Identifier' ||
+        type === 'MemberExpression' ||
+        type === 'IndexExpression' ||
+        type === 'CallExpression' ||
+        type === 'TableCallExpression' ||
+        type === 'StringCallExpression');
     if (needsParens) {
         result += '(';
     }
@@ -245,6 +247,56 @@ function formatBase(base) {
         result += ')';
     }
     return result;
+}
+// luaparse discards parens, so match them up from the tokens: returns 'start:end' of what each pair wraps
+function findParens(code) {
+    const { StringLiteral, Keyword, Identifier, EOF } = luaparse.tokenTypes;
+    const wrapped = new Set();
+    const open = [];
+    const lexer = luaparse.parse({ wait: true });
+    lexer.write(code);
+    let previous = null;
+    let token = lexer.lex();
+    while (token.type !== EOF) {
+        let next = lexer.lex();
+        if (token.type !== StringLiteral && token.value === '(') {
+            // after a name, string, closing bracket or `function` it's a call or parameter list
+            const isGroup = !previous || !(previous.type === Identifier ||
+                previous.type === StringLiteral ||
+                (previous.type === Keyword && previous.value === 'function') ||
+                previous.value === ')' || previous.value === ']' || previous.value === '}');
+            open.push({ start: next.range[0], isGroup });
+        }
+        else if (token.type !== StringLiteral && token.value === ')') {
+            const match = open.pop();
+            if (match?.isGroup) {
+                wrapped.add(match.start + ':' + previous.range[1]);
+            }
+        }
+        previous = token;
+        token = next;
+    }
+    return wrapped;
+}
+function parse(code) {
+    const wrapped = findParens(code);
+    return luaparse.parse(code, {
+        ranges: true,
+        onCreateNode: function (node) {
+            node.inParens = wrapped.has(node.range[0] + ':' + node.range[1]);
+        }
+    });
+}
+// parens limit a call or `...` to one value, which only matters for the last item in a list
+function formatListItem(expression, isLast) {
+    let result = formatExpression(expression);
+    let isMultiValue = (expression.type === 'CallExpression' ||
+        expression.type === 'TableCallExpression' ||
+        expression.type === 'StringCallExpression' ||
+        expression.type === 'VarargLiteral');
+    return isLast && isMultiValue && expression.inParens
+        ? '(' + result + ')'
+        : result;
 }
 function formatExpression(expression, options) {
     let opts = extend({
@@ -289,9 +341,7 @@ function formatExpression(expression, options) {
         }
         if (currentPrecedence < opts.precedence ||
             (currentPrecedence === opts.precedence &&
-                associativity !== opts.direction &&
-                opts.parent !== '+' &&
-                !(opts.parent === '*' && (operator === '/' || operator === '*')))) {
+                associativity !== opts.direction)) {
             result = '(' + result + ')';
         }
     }
@@ -310,7 +360,7 @@ function formatExpression(expression, options) {
     else if (expressionType === 'CallExpression') {
         result = formatBase(expression.base) + '(';
         each(expression.arguments, function (argument, needsComma) {
-            result += formatExpression(argument);
+            result += formatListItem(argument, !needsComma);
             if (needsComma) {
                 result += ',';
             }
@@ -360,7 +410,7 @@ function formatExpression(expression, options) {
                     formatExpression(field.value);
             }
             else if (field.type === 'TableValue') {
-                result += formatExpression(field.value);
+                result += formatListItem(field.value, !needsComma);
             }
             else {
                 result += formatExpression(field.key, {
@@ -398,7 +448,7 @@ function formatStatement(statement) {
         });
         result += '=';
         each(statement.init, function (init, needsComma) {
-            result += formatExpression(init);
+            result += formatListItem(init, !needsComma && statement.init.length < statement.variables.length);
             if (needsComma) {
                 result += ',';
             }
@@ -415,7 +465,7 @@ function formatStatement(statement) {
         if (statement.init.length) {
             result += '=';
             each(statement.init, function (init, needsComma) {
-                result += formatExpression(init);
+                result += formatListItem(init, !needsComma && statement.init.length < statement.variables.length);
                 if (needsComma) {
                     result += ',';
                 }
@@ -455,7 +505,7 @@ function formatStatement(statement) {
     else if (statementType === 'ReturnStatement') {
         result = 'return';
         each(statement.arguments, function (argument, needsComma) {
-            result = joinStatements(result, formatExpression(argument));
+            result = joinStatements(result, formatListItem(argument, !needsComma));
             if (needsComma) {
                 result += ',';
             }
@@ -497,7 +547,7 @@ function formatStatement(statement) {
         });
         result += ' in';
         each(statement.iterators, function (iterator, needsComma) {
-            result = joinStatements(result, formatExpression(iterator));
+            result = joinStatements(result, formatListItem(iterator, !needsComma));
             if (needsComma) {
                 result += ',';
             }
@@ -530,7 +580,7 @@ function formatStatement(statement) {
 }
 function minify(argument) {
     let ast = typeof argument === 'string'
-        ? luaparse.parse(argument)
+        ? parse(argument)
         : argument;
     identifierMap = {};
     identifiersInUse = [];
